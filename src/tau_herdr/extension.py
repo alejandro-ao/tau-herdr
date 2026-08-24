@@ -197,6 +197,12 @@ def setup(tau: "ExtensionAPI") -> None:
 
     tracker = BadgeTracker()
     run_outcome = "success"
+    # Whether the current run emitted at least one assistant message.
+    # A run that settles without producing any message failed before it
+    # could emit anything; treat that as an error so the longer idle
+    # delay applies. The MessageEndEvent stop_reason alone cannot detect
+    # this, because no MessageEndEvent fires when the run dies early.
+    msg_seen = False
 
     @tau.on("session_start")
     async def _on_session_start(event, context: "ExtensionContext") -> None:
@@ -226,13 +232,15 @@ def setup(tau: "ExtensionAPI") -> None:
 
     @tau.on("agent_start")
     async def _on_agent_start(_event, _context: "ExtensionContext") -> None:
-        nonlocal run_outcome
+        nonlocal run_outcome, msg_seen
         run_outcome = "success"
+        msg_seen = False
         reporter.report_working()
 
     @tau.on("message_end")
     async def _on_message_end(event, _context: "ExtensionContext") -> None:
-        nonlocal run_outcome
+        nonlocal run_outcome, msg_seen
+        msg_seen = True
         message = getattr(event, "message", None)
         stop_reason = getattr(message, "stop_reason", None)
         if stop_reason in {"error", "aborted"}:
@@ -240,6 +248,13 @@ def setup(tau: "ExtensionAPI") -> None:
 
     @tau.on("agent_settled")
     async def _on_agent_settled(_event, _context: "ExtensionContext") -> None:
+        nonlocal run_outcome
+        if not msg_seen:
+            # The run settled without emitting a single message — it
+            # failed before producing any output. Use the longer idle
+            # delay so herdr's done-notification is less likely to fire
+            # for a transient crash that is immediately retried.
+            run_outcome = "error"
         reporter.schedule_idle(outcome=run_outcome)
 
     @tau.on("session_shutdown")

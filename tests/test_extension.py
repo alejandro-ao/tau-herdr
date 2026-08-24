@@ -128,6 +128,9 @@ async def test_reports_state_sequence(tmp_path, monkeypatch, fake_herdr):
     runtime = _load_runtime(tmp_path, monkeypatch, socket_path=fake_herdr.socket_path)
     await runtime.emit_session_start("startup")
     await runtime.emit_event(AgentStartEvent())
+    await runtime.emit_event(
+        MessageEndEvent(message=AssistantMessage(stop_reason="stop"))
+    )
     await runtime.emit_event(AgentSettledEvent())
     await asyncio.sleep(0.02)
     await runtime.emit_session_shutdown("quit")
@@ -186,6 +189,31 @@ async def test_error_settlement_uses_longer_idle_delay(
             message=AssistantMessage(stop_reason="error", error_message="failed")
         )
     )
+    await runtime.emit_event(AgentSettledEvent())
+    await asyncio.sleep(0.02)
+    reports = fake_herdr.requests_for("pane.report_agent")
+    assert [report["params"]["state"] for report in reports] == ["idle", "working"]
+
+    await asyncio.sleep(0.05)
+    await runtime.emit_session_shutdown("reload")
+    reports = fake_herdr.requests_for("pane.report_agent")
+    assert [report["params"]["state"] for report in reports] == [
+        "idle",
+        "working",
+        "idle",
+    ]
+
+
+async def test_silent_failure_uses_longer_idle_delay(
+    tmp_path, monkeypatch, fake_herdr
+):
+    # A run that settles without emitting any message failed before it
+    # could produce output. No MessageEndEvent fires, so the stop_reason
+    # path cannot catch it; the msg_seen guard must promote the outcome to
+    # "error" so the longer idle delay applies.
+    runtime = _load_runtime(tmp_path, monkeypatch, socket_path=fake_herdr.socket_path)
+    await runtime.emit_session_start("startup")
+    await runtime.emit_event(AgentStartEvent())
     await runtime.emit_event(AgentSettledEvent())
     await asyncio.sleep(0.02)
     reports = fake_herdr.requests_for("pane.report_agent")
