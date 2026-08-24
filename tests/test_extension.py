@@ -304,6 +304,66 @@ async def test_herdr_command_reports_status(tmp_path, monkeypatch, fake_herdr):
     assert runtime.diagnostics == ()
 
 
+async def test_herdr_command_shows_idle_pending(tmp_path, monkeypatch, fake_herdr):
+    runtime = _load_runtime(tmp_path, monkeypatch, socket_path=fake_herdr.socket_path)
+    module = _loaded_extension_module()
+    monkeypatch.setattr(module, "IDLE_REPORT_DELAY", 0.5)
+    await runtime.emit_session_start("startup")
+    await runtime.emit_event(AgentStartEvent())
+    await runtime.emit_event(AgentSettledEvent())
+
+    registry = runtime.build_command_registry()
+    command = registry.get("herdr")
+    text = _run_command(registry, command)
+    assert "last outcome: success" in text
+    assert "idle pending: yes" in text
+    await runtime.emit_session_shutdown("reload")
+
+
+async def test_reports_idle_before_release_on_quit_with_pending_idle(
+    tmp_path, monkeypatch, fake_herdr
+):
+    # When quit fires while an idle report is still debounced, the
+    # shutdown path must force an idle report so herdr doesn't see a
+    # stale "working" state before release_agent.
+    module = _loaded_extension_module()
+    monkeypatch.setattr(module, "IDLE_REPORT_DELAY", 10.0)
+    runtime = _load_runtime(tmp_path, monkeypatch, socket_path=fake_herdr.socket_path)
+    await runtime.emit_session_start("startup")
+    await runtime.emit_event(AgentStartEvent())
+    await runtime.emit_event(AgentSettledEvent())
+    # At this point idle is pending (10s delay) and last_state is "working"
+    await runtime.emit_session_shutdown("quit")
+    assert runtime.diagnostics == ()
+
+    reports = fake_herdr.requests_for("pane.report_agent")
+    release_idx = next(
+        i
+        for i, r in enumerate(fake_herdr.requests)
+        if r["method"] == "pane.release_agent"
+    )
+    last_agent_report_before_release = [
+        r
+        for r in fake_herdr.requests[:release_idx]
+        if r["method"] == "pane.report_agent"
+    ][-1]
+    assert last_agent_report_before_release["params"]["state"] == "idle"
+
+
+async def test_no_forced_idle_on_non_quit_shutdown(
+    tmp_path, monkeypatch, fake_herdr
+):
+    # Non-quit shutdowns (reload, new) must not force an idle report
+    # — the next session starts fresh and sends its own.
+    runtime = _load_runtime(tmp_path, monkeypatch, socket_path=fake_herdr.socket_path)
+    await runtime.emit_session_start("startup")
+    await runtime.emit_event(AgentStartEvent())
+    await runtime.emit_event(AgentSettledEvent())
+    await runtime.emit_session_shutdown("reload")
+
+    assert fake_herdr.requests_for("pane.release_agent") == []
+
+
 async def test_herdr_command_shows_failure(tmp_path, monkeypatch):
     runtime = _load_runtime(
         tmp_path, monkeypatch, socket_path=str(tmp_path / "missing.sock")

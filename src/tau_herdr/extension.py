@@ -142,6 +142,11 @@ class _Reporter:
         runtime (and reporter) takes over.
         """
         self.cancel_pending_idle()
+        if release and self.last_state != "idle":
+            # Ensure herdr sees idle before release_agent. Without this,
+            # a debounced idle that was cancelled would leave a stale
+            # "working" badge until the pane is released.
+            self.report_state("idle")
         try:
             await asyncio.wait_for(self._queue.join(), DRAIN_TIMEOUT)
         except (TimeoutError, asyncio.TimeoutError):
